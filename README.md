@@ -1,96 +1,77 @@
-# frontend — Trading Dashboard (React)
+# Trading Console (trading-bot-ui)
 
-A React single-page app with login, dashboard, orders and positions screens.
+One web console for the backend services:
 
-> **Status: not connected, and does not build yet.** This UI was built for a
-> Spring Boot backend that has been removed. It calls endpoints such as
-> `/api/auth/login` and `/api/trading/orders` on `http://localhost:8080`, which
-> no service provides today. `npm run build` currently fails with 10 TypeScript
-> errors in `src/hooks/useAuth.tsx` and `src/services/websocket.ts`, all in the
-> old login/WebSocket code that will be replaced when it is rewired to
-> `tradingBot` (see [Next steps](#next-steps)). Vite's dev server does not
-> type-check, so `npm run dev` may still start, but screens that need the
-> backend will fail.
-
----
-
-## Libraries and versions
-
-From `package.json` (`^` means "this version or a newer compatible one").
-
-| Library | Version | Used for |
+| Service | Default URL | Used for |
 |---|---|---|
-| react, react-dom | ^19.2.0 | UI library |
-| react-router-dom | ^6.30.2 | Page routing (`/login`, `/dashboard`, `/orders`, `/positions`) |
-| axios | ^1.13.2 | HTTP calls to the backend (`src/services/api.ts`) |
-| react-hook-form | ^7.68.0 | Form state (order form, login) |
-| yup, @hookform/resolvers | ^1.7.1, ^5.2.2 | Form validation rules |
-| tailwindcss, @tailwindcss/forms | ^4.1.17, ^0.5.10 | Styling |
-| @headlessui/react | ^2.2.9 | Accessible UI components (menus, dialogs) |
-| @heroicons/react, lucide-react | ^2.2.0, ^0.556.0 | Icons |
-| recharts | ^3.5.1 | Charts |
-| @stomp/stompjs, sockjs-client | ^7.2.1, ^1.6.1 | WebSocket client for the old Spring backend (not used by `tradingBot`) |
+| `kite-connect-analysis` | `http://localhost:8001` | Kite login, funds, positions, holdings, orders, order ledger & P&L, indicator scans |
+| `ai-trade-decision-service` | `http://localhost:8090` | Alerts, AI votes, bot positions, daily reports, trading switches, kill switch, jobs |
+| `news-signals` | `http://localhost:8080` | Articles, sentiment, trending clusters, coverage, manual collection runs |
+| `logging-service` | `http://localhost:8003` | Activity: what happened on each day |
 
-Dev tools: **vite** ^7.2.4 (dev server and build), **typescript** ~5.9.3,
-**eslint** ^9.39.1, **postcss** ^8.5.6, **autoprefixer** ^10.4.22.
+## Pages
 
-Requires **Node.js 20+**.
+- **Overview**: funds, today's P&L, bot positions, then a period filter (Today / 7D / 30D / MTD / 90D / YTD / custom dates) over
+  net/gross P&L, charges, win rate, daily and cumulative P&L charts, P&L by symbol, and a trade-by-trade table
+  (entry, exit, % change, gross, charges, net) with symbol and profit/loss filters. Switch between the bot's own report
+  (live + paper) and the broker ledger. Click a day for its orders, a trade for its charges or its order status changes.
+- **Trade desk**: pre-trade checks (Kite session, market hours, price, funds/margin, holdings for delivery sells,
+  existing position, daily and 15-minute indicators, 48h news sentiment, bot guardrails, charges). Any failed check
+  blocks the order; warnings must be acknowledged. Then raise the order on Kite (confirmation required), or send
+  the idea to the AI panel instead.
+- **Indicators**: run a scan for one stock (price with Bollinger bands and pattern markers, RSI, volume,
+  readings, patterns) or a whole watchlist, ranked by bias.
+- **News**: trigger a feed collection or per-stock search and watch it finish; sentiment dashboard, articles,
+  trending clusters, per-stock coverage.
+- **AI decisions**: service health, intraday/delivery switches, kill switch, run jobs, voter status, alerts with
+  each model's vote and reasoning (re-evaluate an alert), bot positions (close now), notifications.
+- **AI performance**: win rate, expectancy, profit factor, whether confidence predicts results, the alert-to-trade
+  funnel and why stocks were skipped, a per-model scoreboard (right calls, errors, latency), exit reasons.
+- **Activity**: one day at a time (arrows, date picker or the day buttons), older days included: news collected, new
+  articles, Redis events sent and received, stocks, analysis runs, trades. Tabs for stocks, news runs, Redis events and
+  every event. Click a stock for its full story: news, analysis response, each AI vote, risk checks, trade.
+- **Kite account**: Kite session (connect / disconnect), funds, positions, holdings, today's orders (cancel), and the
+  order ledger with sync.
 
----
+## Sign in
 
-## Run it
+The console signs in with `SERVICE_API_KEY` from the shared `../.env` (sent as `X-API-Key`), the one key every
+service accepts. You can also enter one key per service if they are deployed with different ones. Each key is checked
+against its service at sign-in (logging-service gets the same key as the AI service). Keys stay in this browser tab (or on the device with "Remember").
+
+## Kite Connect login
+
+Kite's session lives in kite-connect-analysis and ends every morning (and when that service restarts). The console
+shows a **Connect Kite** banner whenever it is missing:
+
+1. The console asks the service for the login URL and sends you to Zerodha.
+2. Zerodha redirects back to `http://localhost:5173/kite/callback?request_token=...`.
+3. The console posts the token to `POST /api/v1/auth/session`, and the service keeps the access token.
+
+One-time setup: in the [Kite developer console](https://developers.kite.trade/apps) set the app's **Redirect URL**
+to `http://localhost:5173/kite/callback` (use your host/port if different).
+
+## Run
+
+Requires Node **20.19+** (Vite 7). With nvm-windows: `nvm use 22.18.0`.
 
 ```bash
-cd frontend
-```
-
-```bash
+# service URLs come from the shared ../.env
 npm install
+npm run dev              # http://localhost:5173
 ```
 
-```bash
-npm run dev
+The services send no CORS headers, so the browser never calls them directly: the dev server (and `npm run preview`
+after `npm run build`) proxies `/svc/kite`, `/svc/ai`, `/svc/news` and `/svc/logs` to the URLs in `../.env`. Behind another web server,
+proxy those four prefixes the same way (strip the prefix).
+
+## Code map
+
 ```
-
-Open the URL Vite prints (normally http://localhost:5173).
-
-Other scripts: `npm run build` (production build into `dist/`),
-`npm run preview` (serve the build), `npm run lint`.
-
-The backend URL comes from `VITE_API_BASE_URL` (default `http://localhost:8080/api`).
-
----
-
-## File-by-file guide
-
-| File | What it contains |
-|---|---|
-| `index.html` | HTML page Vite serves; loads `src/main.tsx`. |
-| `src/main.tsx` | Starts React and renders `<App />`. |
-| `src/App.tsx` | Routes: `/login`, and protected `/dashboard`, `/orders`, `/positions` (redirects to login when not signed in). |
-| `src/services/api.ts` | Axios client. Adds the saved auth token to requests and defines `authApi`, trading and market calls. |
-| `src/services/websocket.ts` | `WebSocketService`: connects to `ws://localhost:8080/ws/market-data`, reconnects on drop, and lets components subscribe to price updates for symbols. `webSocketService` is the shared instance. |
-| `src/hooks/useAuth.tsx` | Login state: stores the token and user in `localStorage`, exposes login/logout to components. |
-| `src/hooks/useTradingData.ts` | `usePositions()`, `useOrders()` (load and refresh via `tradingApi`) and `useMarketData(symbols)` (live prices via `webSocketService`). |
-| `src/types/index.ts` | TypeScript types: `Position`, orders, user, market data. |
-| `src/components/auth/LoginPage.tsx` | Login form. |
-| `src/components/common/Layout.tsx` | Page frame: navigation and header. |
-| `src/components/dashboard/Dashboard.tsx` | Overview page. |
-| `src/components/dashboard/MarketOverview.tsx` | Market summary widget. |
-| `src/components/orders/OrdersPage.tsx`, `OrderCard.tsx`, `OrderForm.tsx` | Order list, one order, and the place-order form. |
-| `src/components/positions/PositionsPage.tsx`, `PositionCard.tsx` | Position list and one position. |
-| `src/App.css`, `src/index.css`, `src/styles.css` | Styles (Tailwind). |
-| `vite.config.ts`, `tsconfig*.json`, `eslint.config.js`, `tailwind.config.js`, `postcss.config.*` | Build, TypeScript, lint and styling configuration. |
-
----
-
-## Next steps
-
-To connect it to `tradingBot`:
-
-1. Set `VITE_API_BASE_URL=http://localhost:8000/api/v1`.
-2. Send `X-API-Key: <API_AUTH_TOKEN>` on every request (in `src/services/api.ts`).
-3. Replace the old login (`/auth/login`, `/auth/register`) with the Kite flow:
-   `GET /auth/login-url`, then `POST /auth/session` with the `request_token`.
-4. Map calls to the real routes: `/orders/place`, `/orders`, `/portfolio/positions`,
-   `/market/quote`, and the WebSocket `/ws/ticks` instead of STOMP/SockJS.
+src/
+  api/          kite.ts, ai.ts, news.ts, logs.ts: typed calls to each service
+  lib/          http (clients, X-API-Key, error kinds), auth (key login), kiteSession (Kite login flow),
+                signals (indicator interpretation), format, period, theme, useApi
+  components/   ui kit, charts, AppShell (layout), details (order / position / decision drawers)
+  pages/        one file per page
+```
