@@ -10,6 +10,7 @@ import { newsApi } from '../api/news'
 import { Badge, Button, Card, Confirm, ErrorBox, Field, Loading, PageHeader, Segmented, Stat, Table, Tabs, cx, useToast, type Tone } from '../components/ui'
 import { errorText } from '../lib/http'
 import { addDays, istDay, n, pct } from '../lib/format'
+import { isBullish, rankScore, scanAlert, type ScanRow } from '../lib/scan'
 import { bollingerSeries, candleLabel, interpret, rsiSeries, type Bias, type Dir } from '../lib/signals'
 import { useTheme } from '../lib/theme'
 import { pool } from '../lib/useApi'
@@ -322,7 +323,7 @@ function VolumeChart({ scan }: { scan: ScanResponse }) {
 
 /* ------------------------------------------------------------------ watchlist */
 
-interface WatchRow { symbol: string; scan?: ScanResponse; bias?: Bias; error?: string }
+type WatchRow = ScanRow
 
 type Universe = 'nifty50' | 'nifty500' | 'custom'
 const UNIVERSES: { id: Universe; label: string }[] = [
@@ -330,18 +331,6 @@ const UNIVERSES: { id: Universe; label: string }[] = [
   { id: 'nifty500', label: 'NIFTY 500' },
   { id: 'custom', label: 'My list' },
 ]
-
-/** Best first: bias score, then how many readings agree with it. Failed or pending rows sink. */
-const rankScore = (r: WatchRow) => (r.bias ? r.bias.score * 100 + (r.bias.score >= 0 ? r.bias.bull : -r.bias.bear) : -1e9)
-
-/** The headline the AI panel judges: what the scan found, stated as a technical setup, not news. */
-function scanHeadline(r: WatchRow, interval: Interval): string {
-  const b = r.bias!
-  const ind = r.scan!.indicators
-  const parts = [`RSI ${n(ind.rsi ?? null, 1)}`, `MACD histogram ${n(ind.macd?.histogram ?? null)}`, `Stochastic %K ${n(ind.stochastic?.k ?? null, 1)}`]
-  const pats = b.recentPatterns.map((p) => p.name).slice(0, 3)
-  return `Technical scan (${interval} candles, not news): ${r.symbol} reads ${b.label} (${b.bull} bullish / ${b.bear} bearish signals). ${parts.join(', ')}.${pats.length ? ` Recent patterns: ${pats.join(', ')}.` : ''}`
-}
 
 function WatchlistScan() {
   const toast = useToast()
@@ -454,7 +443,7 @@ function WatchlistScan() {
           pad={false}
           actions={
             <div className="flex gap-2">
-              <Button size="sm" disabled={!ranked.length} onClick={() => setSelected(new Set(ranked.filter((r) => r.bias!.score >= 0.15).slice(0, 10).map((r) => r.symbol)))}>
+              <Button size="sm" disabled={!ranked.length} onClick={() => setSelected(new Set(ranked.filter(isBullish).slice(0, 10).map((r) => r.symbol)))}>
                 Select top 10 bullish
               </Button>
               {selected.size > 0 && (
@@ -532,16 +521,7 @@ function WatchlistScan() {
           const failed: string[] = []
           for (const r of sendRows) {
             try {
-              await aiApi.evaluate({
-                type: 'news_signal',
-                tickers: [r.symbol],
-                title: scanHeadline(r, interval),
-                source_name: 'technical-scan-ui',
-                urgency_score: 1,
-                is_first_report: true,
-                published_at: now,
-                ingested_at: now,
-              })
+              await aiApi.evaluate(scanAlert(r, interval, now))
               sent++
             } catch (e) {
               failed.push(`${r.symbol} (${errorText(e)})`)
