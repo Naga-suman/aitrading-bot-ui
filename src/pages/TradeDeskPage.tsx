@@ -2,8 +2,9 @@ import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { AlertTriangle, Bot, CheckCircle2, Circle, Loader2, Rocket, ShieldCheck, XCircle } from 'lucide-react'
 import { aiApi, type TradingFlags } from '../api/ai'
-import { kiteApi, type PlaceOrderRequest, type ScanResponse } from '../api/kite'
+import { kiteApi, type Instrument, type PlaceOrderRequest, type ScanResponse } from '../api/kite'
 import { newsApi, type Article } from '../api/news'
+import { SymbolSearch } from '../components/SymbolSearch'
 import { Badge, Button, Card, Confirm, Field, KV, Modal, PageHeader, Segmented, cx, useToast } from '../components/ui'
 import { addDays, isNum, istDay, marketOpenNow, money, n, pct } from '../lib/format'
 import { ApiError, errorText } from '../lib/http'
@@ -63,7 +64,7 @@ export default function TradeDeskPage() {
   const { status: kiteStatus } = useKiteSession()
   const [t, setT] = useState<Ticket>({
     symbol: (params.get('symbol') ?? '').toUpperCase(),
-    exchange: 'NSE',
+    exchange: params.get('exchange')?.toUpperCase() === 'BSE' ? 'BSE' : 'NSE',
     side: params.get('side') === 'SELL' ? 'SELL' : 'BUY',
     quantity: 1,
     product: 'MIS',
@@ -82,6 +83,27 @@ export default function TradeDeskPage() {
   const ticketKey = JSON.stringify(t)
   const stale = checks != null && checkedFor !== ticketKey
   const upd = (p: Partial<Ticket>) => setT((x) => ({ ...x, ...p }))
+
+  // Live price of the picked symbol: shown under the box and used as the default limit price.
+  // ltp: undefined while loading, null when Kite gave no price.
+  const [quote, setQuote] = useState<{ key: string; ltp?: number | null; tick: number } | null>(null)
+  const quoteFor = `${t.exchange}:${t.symbol}`
+  const shownQuote = quote?.key === quoteFor ? quote : null
+  const roundToTick = (p: number, tick: number) => Math.round(Math.round(p / tick) * tick * 100) / 100
+  const pickSymbol = async (inst: Instrument) => {
+    const exchange: Ticket['exchange'] = inst.exchange === 'BSE' ? 'BSE' : 'NSE'
+    const key = `${exchange}:${inst.tradingsymbol}`
+    const tick = inst.tick_size || 0.05
+    upd({ symbol: inst.tradingsymbol, exchange, price: '' })
+    setQuote({ key, tick })
+    try {
+      const ltp = (await kiteApi.ltp([key]))[key]?.last_price ?? null
+      setQuote((q) => (q?.key === key ? { ...q, ltp } : q))
+      if (ltp != null) setT((x) => (x.order_type === 'LIMIT' && x.price === '' && `${x.exchange}:${x.symbol}` === key ? { ...x, price: roundToTick(ltp, tick) } : x))
+    } catch {
+      setQuote((q) => (q?.key === key ? { ...q, ltp: null } : q))
+    }
+  }
 
   const order: PlaceOrderRequest = {
     exchange: t.exchange,
@@ -265,7 +287,13 @@ export default function TradeDeskPage() {
           >
             <div className="grid grid-cols-[1fr_90px] gap-3">
               <Field label="Symbol">
-                <input className="input uppercase" value={t.symbol} onChange={(e) => upd({ symbol: e.target.value.toUpperCase() })} placeholder="INFY" required />
+                <SymbolSearch value={t.symbol} onChange={(symbol) => upd({ symbol })} onPick={(inst) => void pickSymbol(inst)} exchange={t.exchange} />
+                {shownQuote && (
+                  <span className="mt-1 block text-xs text-ink-2">
+                    LTP{' '}
+                    {shownQuote.ltp === undefined ? <Loader2 className="inline h-3 w-3 animate-spin" /> : shownQuote.ltp === null ? 'unavailable (is Kite connected?)' : money(shownQuote.ltp)}
+                  </span>
+                )}
               </Field>
               <Field label="Exchange">
                 <select className="input" value={t.exchange} onChange={(e) => upd({ exchange: e.target.value as Ticket['exchange'] })}>
@@ -301,7 +329,13 @@ export default function TradeDeskPage() {
             <div className="grid grid-cols-2 gap-3">
               <div>
                 <span className="label">Order type</span>
-                <Segmented value={t.order_type} onChange={(v) => upd({ order_type: v })} options={[{ id: 'MARKET', label: 'Market' }, { id: 'LIMIT', label: 'Limit' }]} />
+                <Segmented
+                  value={t.order_type}
+                  onChange={(v) =>
+                    upd(v === 'LIMIT' && t.price === '' && shownQuote?.ltp != null ? { order_type: v, price: roundToTick(shownQuote.ltp, shownQuote.tick) } : { order_type: v })
+                  }
+                  options={[{ id: 'MARKET', label: 'Market' }, { id: 'LIMIT', label: 'Limit' }]}
+                />
               </div>
               {t.order_type === 'LIMIT' && (
                 <Field label="Limit price">

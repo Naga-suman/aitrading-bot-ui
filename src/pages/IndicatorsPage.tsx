@@ -1,8 +1,10 @@
 import { useMemo, useState } from 'react'
-import { Play, ListChecks } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { Play, ListChecks, Rocket } from 'lucide-react'
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type TooltipContentProps } from 'recharts'
 import { INTERVALS, kiteApi, type Interval, type PatternSignal, type ScanResponse } from '../api/kite'
 import { Legend, TooltipBox } from '../components/charts'
+import { SymbolSearch } from '../components/SymbolSearch'
 import { Badge, Button, Card, ErrorBox, Field, Loading, PageHeader, Stat, Table, Tabs, cx, type Tone } from '../components/ui'
 import { addDays, istDay, n, pct } from '../lib/format'
 import { bollingerSeries, candleLabel, interpret, rsiSeries, type Bias, type Dir } from '../lib/signals'
@@ -56,11 +58,11 @@ function SingleScan() {
   const [err, setErr] = useState<unknown>(null)
   const [scan, setScan] = useState<ScanResponse | null>(null)
 
-  const run = async () => {
+  const run = async (sym = symbol, ex = exchange) => {
     setBusy(true)
     setErr(null)
     try {
-      setScan(await kiteApi.scan({ symbol: symbol.trim().toUpperCase(), exchange, interval, from_date: from, to_date: to, include_candles: true }))
+      setScan(await kiteApi.scan({ symbol: sym.trim().toUpperCase(), exchange: ex, interval, from_date: from, to_date: to, include_candles: true }))
     } catch (e) {
       setErr(e)
     } finally {
@@ -79,7 +81,17 @@ function SingleScan() {
           }}
         >
           <Field label="Symbol" className="col-span-2 md:col-span-1">
-            <input className="input uppercase" value={symbol} onChange={(e) => setSymbol(e.target.value)} placeholder="INFY" required />
+            <SymbolSearch
+              value={symbol}
+              onChange={setSymbol}
+              exchange={exchange}
+              onPick={(inst) => {
+                // Picking a suggestion runs the analysis straight away.
+                setSymbol(inst.tradingsymbol)
+                setExchange(inst.exchange)
+                void run(inst.tradingsymbol, inst.exchange)
+              }}
+            />
           </Field>
           <Field label="Exchange">
             <select className="input" value={exchange} onChange={(e) => setExchange(e.target.value)}>
@@ -127,8 +139,21 @@ export function ScanResult({ scan }: { scan: ScanResponse }) {
   const change = first && last ? ((last - first) / first) * 100 : null
   const allPatterns = [...scan.candlestick_patterns, ...scan.chart_patterns, ...scan.harmonic_patterns].sort((a, b) => (b.index ?? -1) - (a.index ?? -1))
 
+  const tradeLink = scan.tradingsymbol
+    ? `/trade?${new URLSearchParams({ symbol: scan.tradingsymbol, exchange: scan.exchange ?? 'NSE', side: bias.score <= -0.15 ? 'SELL' : 'BUY' })}`
+    : null
+
   return (
     <div className="space-y-5">
+      {tradeLink && (
+        <div className="flex justify-end">
+          <Link to={tradeLink} title="Open the trade desk with this stock filled in">
+            <Button variant="primary" size="sm">
+              <Rocket className="h-3.5 w-3.5" /> Trade {scan.tradingsymbol}
+            </Button>
+          </Link>
+        </div>
+      )}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label={`${scan.exchange ?? ''}:${scan.tradingsymbol ?? scan.instrument_token} · ${scan.interval}`} value={n(last ?? null)} sub={<>Over range <span className={change == null ? '' : change >= 0 ? 'text-up' : 'text-down'}>{pct(change, { signed: true })}</span> · {scan.candle_count} candles</>} />
         <Stat label="Overall bias" value={<BiasBadge bias={bias} />} sub="Indicators + patterns in the last 5 candles" />

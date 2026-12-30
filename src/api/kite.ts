@@ -228,6 +228,16 @@ export interface ScanResponse {
 }
 
 export interface LtpQuote { instrument_token: number; last_price: number }
+export interface Instrument {
+  instrument_token: number
+  tradingsymbol: string
+  name?: string | null
+  exchange: string
+  instrument_type?: string | null
+  tick_size?: number | null
+  lot_size?: number | null
+  last_price?: number | null
+}
 
 export const kiteApi = {
   loginUrl: () => http.kite.get<{ login_url: string }>(`${V}/auth/login-url`).then((r) => r.data),
@@ -246,6 +256,9 @@ export const kiteApi = {
   cancelOrder: (variety: string, orderId: string) =>
     http.kite.delete<{ order_id: string }>(`${V}/orders/${variety}/${orderId}`).then((r) => r.data),
 
+  /** Search-as-you-type over the instrument master: exact symbol first, then prefixes, then names. */
+  searchInstruments: (q: string, p: { exchange?: string; instrument_type?: string; limit?: number } = {}, signal?: AbortSignal) =>
+    http.kite.get<Instrument[]>(`${V}/instruments`, { params: clean({ q, limit: 8, ...p }), signal }).then((r) => r.data),
   ltp: (instruments: string[]) =>
     http.kite.get<Record<string, LtpQuote>>(`${V}/market/ltp`, { params: { i: instruments }, paramsSerializer: { indexes: null } }).then((r) => r.data),
   orderMargins: (orders: object[]) => http.kite.post<Array<{ total: number; [k: string]: unknown }>>(`${V}/margins/orders`, orders).then((r) => r.data),
