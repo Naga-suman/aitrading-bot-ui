@@ -7,10 +7,10 @@ import { INTERVALS, kiteApi, type Interval, type PatternSignal, type ScanRespons
 import { Legend, TooltipBox } from '../components/charts'
 import { SymbolSearch } from '../components/SymbolSearch'
 import { newsApi } from '../api/news'
-import { Badge, Button, Card, Confirm, ErrorBox, Field, Loading, PageHeader, Segmented, Stat, Table, Tabs, cx, useToast, type Tone } from '../components/ui'
+import { Badge, Button, Card, Confirm, ErrorBox, Field, Loading, PageHeader, Segmented, Stat, Table, Tabs, Toggle, cx, useToast, type Tone } from '../components/ui'
 import { errorText } from '../lib/http'
 import { addDays, istDay, n, pct } from '../lib/format'
-import { isBullish, rankScore, scanAlert, type ScanRow } from '../lib/scan'
+import { isBearish, isBullish, rankScore, scanAlert, strongSignals, type ScanRow } from '../lib/scan'
 import { bollingerSeries, candleLabel, interpret, rsiSeries, type Bias, type Dir } from '../lib/signals'
 import { useTheme } from '../lib/theme'
 import { pool } from '../lib/useApi'
@@ -332,6 +332,39 @@ const UNIVERSES: { id: Universe; label: string }[] = [
   { id: 'custom', label: 'My list' },
 ]
 
+/** Stocks this browser already sent to the AI today, so a re-scan does not send them again. */
+const SENT_KEY = 'ui.scanSent'
+function sentToday(): Set<string> {
+  try {
+    const v = JSON.parse(localStorage.getItem(SENT_KEY) ?? '{}') as { day?: string; symbols?: string[] }
+    return new Set(v.day === istDay() ? v.symbols : [])
+  } catch {
+    return new Set()
+  }
+}
+function markSent(symbols: string[]) {
+  const all = sentToday()
+  symbols.forEach((s) => all.add(s))
+  localStorage.setItem(SENT_KEY, JSON.stringify({ day: istDay(), symbols: [...all] }))
+}
+
+/** Send scan rows to the AI panel as alerts. Returns the symbols sent and the failures. */
+async function sendToAi(rows: WatchRow[], interval: Interval) {
+  const now = new Date().toISOString()
+  const sent: string[] = []
+  const failed: string[] = []
+  for (const r of rows) {
+    try {
+      await aiApi.evaluate(scanAlert(r, interval, now))
+      sent.push(r.symbol)
+    } catch (e) {
+      failed.push(`${r.symbol} (${errorText(e)})`)
+    }
+  }
+  markSent(sent)
+  return { sent, failed }
+}
+
 function WatchlistScan() {
   const toast = useToast()
   const [universe, setUniverse] = useState<Universe>(() => (localStorage.getItem('ui.scanUniverse') as Universe) || 'nifty50')
@@ -344,6 +377,9 @@ function WatchlistScan() {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [sendOpen, setSendOpen] = useState(false)
   const stopRef = useRef(false)
+  const [autoSend, setAutoSend] = useState(() => localStorage.getItem('ui.scanAutoSend') !== 'false')
+  const [maxPerSide, setMaxPerSide] = useState(() => Number(localStorage.getItem('ui.scanMaxPerSide')) || 10)
+  const [autoNote, setAutoNote] = useState<string | null>(null)
 
   const done = rows.filter((r) => r.bias || r.error).length
   const ranked = useMemo(() => [...rows].filter((r) => r.bias).sort((a, b) => rankScore(b) - rankScore(a)), [rows])
@@ -364,6 +400,7 @@ function WatchlistScan() {
     setErr(null)
     setPicked(null)
     setSelected(new Set())
+    setAutoNote(null)
     stopRef.current = false
     let symbols: string[]
     try {
@@ -374,6 +411,7 @@ function WatchlistScan() {
       return
     }
     setRows(symbols.map((s) => ({ symbol: s })))
+    const results: WatchRow[] = []
     // Each scan is one Kite history request; Kite allows 3 a second.
     await pool(symbols, 3, async (symbol) => {
       if (stopRef.current) return
@@ -384,10 +422,45 @@ function WatchlistScan() {
       } catch (e) {
         row = { symbol, error: (e as Error).message }
       }
+      results.push(row)
       setRows((rs) => rs.map((r) => (r.symbol === symbol ? row : r)))
     })
     if (stopRef.current) setRows((rs) => rs.filter((r) => r.bias || r.error))
     setBusy(false)
+    if (autoSend && !stopRef.current) await autoSendStrong(results)
+  }
+
+  /** After a full scan: send the strong bullish (BUY) and strong bearish (intraday SELL) setups. */
+  const autoSendStrong = async (results: WatchRow[]) => {
+    const failedScans = results.filter((r) => r.error).length
+    if (failedScans > results.length * 0.1) {
+      setAutoNote(`Nothing sent automatically: ${failedScans} of ${results.length} scans failed, so the ranking may be wrong.`)
+      return
+    }
+    const { buys, sells } = strongSignals(results, maxPerSide)
+    const already = sentToday()
+    const fresh = [...buys, ...sells].filter((r) => !already.has(r.symbol))
+    const skipped = buys.length + sells.length - fresh.length
+    if (!fresh.length) {
+      setAutoNote(buys.length + sells.length ? `No new strong setups: all ${skipped} were already sent today.` : 'No strong bullish or bearish setups in this scan.')
+      return
+    }
+    setAutoNote(`Sending ${fresh.length} strong setups to the AI panel…`)
+    const { sent, failed } = await sendToAi(fresh, interval)
+    const sentBuys = buys.filter((r) => sent.includes(r.symbol)).map((r) => r.symbol)
+    const sentSells = sells.filter((r) => sent.includes(r.symbol)).map((r) => r.symbol)
+    setAutoNote(
+      [
+        sentBuys.length ? `Sent ${sentBuys.length} strong bullish for BUY: ${sentBuys.join(', ')}.` : '',
+        sentSells.length ? `Sent ${sentSells.length} strong bearish for intraday SELL: ${sentSells.join(', ')}.` : '',
+        skipped ? `${skipped} already sent today.` : '',
+        failed.length ? `${failed.length} could not be sent.` : '',
+      ]
+        .filter(Boolean)
+        .join(' '),
+    )
+    if (sent.length) toast('good', `Sent ${sent.length} strong setups to the AI panel. Follow them under AI decisions → Alerts.`)
+    if (failed.length) toast('critical', `Not sent: ${failed.join('; ')}`)
   }
 
   const toggle = (symbol: string) =>
@@ -434,6 +507,40 @@ function WatchlistScan() {
             </Button>
           )}
         </div>
+        <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+          <span className="flex items-center gap-2">
+            <Toggle
+              checked={autoSend}
+              onChange={(v) => {
+                setAutoSend(v)
+                localStorage.setItem('ui.scanAutoSend', String(v))
+              }}
+              label="Auto-send strong setups to AI"
+            />
+            Auto-send strong setups to AI
+          </span>
+          <label className="flex items-center gap-2 text-ink-2">
+            up to
+            <input
+              type="number"
+              min={1}
+              max={50}
+              className="input w-16 py-1"
+              value={maxPerSide}
+              disabled={!autoSend}
+              onChange={(e) => {
+                const v = Math.min(50, Math.max(1, Number(e.target.value) || 1))
+                setMaxPerSide(v)
+                localStorage.setItem('ui.scanMaxPerSide', String(v))
+              }}
+            />
+            each way
+          </label>
+          <span className="text-xs text-ink-2">
+            After a full scan: Strong bullish → BUY, Strong bearish → intraday SELL, bought back the same day. Each stock once a day; the AI panel decides.
+          </span>
+        </div>
+        {autoNote && <p className="mt-2 text-sm">{autoNote}</p>}
       </Card>
       {err ? <ErrorBox error={err} /> : null}
       {rows.length > 0 && (
@@ -445,6 +552,9 @@ function WatchlistScan() {
             <div className="flex gap-2">
               <Button size="sm" disabled={!ranked.length} onClick={() => setSelected(new Set(ranked.filter(isBullish).slice(0, 10).map((r) => r.symbol)))}>
                 Select top 10 bullish
+              </Button>
+              <Button size="sm" disabled={!ranked.length} onClick={() => setSelected(new Set([...ranked].reverse().filter(isBearish).slice(0, 10).map((r) => r.symbol)))}>
+                Select top 10 bearish
               </Button>
               {selected.size > 0 && (
                 <Button size="sm" onClick={() => setSelected(new Set())}>
@@ -516,17 +626,8 @@ function WatchlistScan() {
         title={`Send ${sendRows.length} stock${sendRows.length === 1 ? '' : 's'} to the AI panel`}
         confirmLabel="Send to AI"
         run={async () => {
-          const now = new Date().toISOString()
-          let sent = 0
-          const failed: string[] = []
-          for (const r of sendRows) {
-            try {
-              await aiApi.evaluate(scanAlert(r, interval, now))
-              sent++
-            } catch (e) {
-              failed.push(`${r.symbol} (${errorText(e)})`)
-            }
-          }
+          const { sent: done, failed } = await sendToAi(sendRows, interval)
+          const sent = done.length
           if (sent) toast('good', `Sent ${sent} to the AI panel. Follow them under AI decisions → Alerts.`)
           if (failed.length) toast('critical', `Not sent: ${failed.join('; ')}`)
           setSelected(new Set())
@@ -535,7 +636,7 @@ function WatchlistScan() {
       >
         <p className="text-ink-2">
           Each stock becomes an alert for the AI panel, with its technical readings as the headline. Every model votes, the risk rules size the trade and set stop-loss and target, and the bot
-          trades only if the panel agrees. With DRY_RUN on, trades are on paper only. Outside market hours they wait for the next entry window.
+          trades only if the panel agrees. Bearish stocks are offered as intraday shorts: SELL first, BUY back the same day. With DRY_RUN on, trades are on paper only. Outside market hours they wait for the next entry window.
         </p>
         <p className="mt-2 text-sm">{sendRows.map((r) => r.symbol).join(', ')}</p>
       </Confirm>

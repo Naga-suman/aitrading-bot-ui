@@ -1,22 +1,24 @@
-// Scheduled market scan: the Analysis page's "Market scan" + "Send top N bullish to AI",
-// without a browser. Runs as the `scanner` job container (deploy/market-scan.sh, every
+// Scheduled market scan: the Analysis page's "Market scan" with "Auto-send strong setups
+// to AI", without a browser. Runs as the `scanner` job container (deploy/market-scan.sh, every
 // 10 minutes in market hours) and talks to the services directly on the Docker network.
 //
-// Each stock is sent to the AI panel at most once per day: a run sends the members of
-// the current top N that have not been sent yet today. Remembered in $STATE_DIR.
+// Sends the strongest "Strong bullish" stocks for a BUY and the strongest "Strong bearish"
+// ones for an intraday SELL (short first, buy back the same day), up to N each way.
+// Each stock is sent at most once per day: a run sends only setups not sent yet today.
+// Remembered in $STATE_DIR.
 //
 // Settings (environment):
 //   KITE_API_URL, NEWS_API_URL, AI_API_URL   service base URLs (docker-compose sets them)
 //   SERVICE_API_KEY                          shared API key
 //   SCAN_INDEX=nifty500 | nifty50            which stocks
-//   SCAN_TOP_N=10                            how many of the best bullish to keep sent
+//   SCAN_TOP_N=10                            at most this many strong setups each way
 //   SCAN_INTERVAL=day                        candle interval
 //   SCAN_SEND=true                           false = scan and log only
 //   STATE_DIR=/state                         where sent symbols are remembered
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { ScanResponse } from '../src/api/kite'
-import { isBullish, rankScore, scanAlert, type ScanRow } from '../src/lib/scan'
+import { rankScore, scanAlert, strongSignals, type ScanRow } from '../src/lib/scan'
 import { interpret } from '../src/lib/signals'
 
 const env = (name: string, fallback?: string) => {
@@ -78,9 +80,14 @@ async function main() {
 
   const ranked = rows.filter((r) => r.bias).sort((a, b) => rankScore(b) - rankScore(a))
   const failed = rows.filter((r) => r.error)
-  const top = ranked.filter(isBullish).slice(0, TOP_N)
+  const { buys, sells } = strongSignals(ranked, TOP_N)
+  const all = strongSignals(ranked, Infinity)
+  const show = (rs: ScanRow[]) => rs.map((r) => `${r.symbol}(${r.bias!.score.toFixed(2)})`).join(' ') || '-'
   log(`scanned ${symbols.length} ${INDEX} in ${((Date.now() - t0) / 1000).toFixed(0)}s: ${ranked.length} ranked, ${failed.length} failed`)
-  log(`top ${top.length} bullish: ${top.map((r) => `${r.symbol}(${r.bias!.score.toFixed(2)})`).join(' ')}`)
+  log(`strong bullish ${all.buys.length}, strong bearish ${all.sells.length}; sending at most ${TOP_N} each way`)
+  log(`BUY candidates: ${show(buys)}`)
+  log(`SELL (intraday short) candidates: ${show(sells)}`)
+  const top = [...buys, ...sells]
   for (const f of failed.slice(0, 5)) log(`failed ${f.symbol}: ${f.error}`)
 
   if (!SEND) return
@@ -92,7 +99,7 @@ async function main() {
   const sent = sentToday(day)
   const fresh = top.filter((r) => !sent.has(r.symbol))
   if (!fresh.length) {
-    log('nothing new to send: every top stock was already sent today')
+    log(top.length ? 'nothing new to send: every strong setup was already sent today' : 'no strong setups this run')
     return
   }
   const now = new Date().toISOString()
@@ -103,7 +110,7 @@ async function main() {
       const { alert_id } = (await res.json()) as { alert_id: number }
       sent.add(r.symbol)
       writeFileSync(join(STATE_DIR, `sent-${day}.json`), JSON.stringify([...sent]))
-      log(`sent ${r.symbol} to the AI panel: alert #${alert_id}`)
+      log(`sent ${r.symbol} (${r.bias!.score > 0 ? 'BUY' : 'SELL'}) to the AI panel: alert #${alert_id}`)
     } catch (e) {
       log(`could not send ${r.symbol}: ${(e as Error).message}`)
       process.exitCode = 1
