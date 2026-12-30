@@ -97,7 +97,9 @@ async function main() {
     return
   }
   const sent = sentToday(day)
-  const fresh = top.filter((r) => !sent.has(r.symbol))
+  // Also skip what the Analysis page's Market scan sent (the AI service keeps every scan alert).
+  const server = await getJson<{ symbols: string[] }>(`${AI}/api/v1/scan/sent`)
+  const fresh = top.filter((r) => !sent.has(r.symbol) && !server.symbols.includes(r.symbol))
   if (!fresh.length) {
     log(top.length ? 'nothing new to send: every strong setup was already sent today' : 'no strong setups this run')
     return

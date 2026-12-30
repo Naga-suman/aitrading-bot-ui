@@ -236,6 +236,8 @@ export const aiApi = {
     http.ai.get<{ total: number; items: Alert[] }>(`${V}/alerts`, { params: clean(p) }).then((r) => r.data),
   alert: (id: number) => http.ai.get<Alert & { tickers: AlertTicker[]; decisions: Decision[] }>(`${V}/alerts/${id}`).then((r) => r.data),
   /** Inject a news_signal by hand; it follows the normal path (AI panel, risk rules, DRY_RUN). */
+  /** Stocks a market scan (this page or the scheduled one) already sent for today's session or later. */
+  scanSent: () => http.ai.get<{ since: string; symbols: string[] }>(`${V}/scan/sent`).then((r) => r.data),
   evaluate: (payload: Record<string, unknown>) => http.ai.post<{ alert_id: number }>(`${V}/evaluate`, payload).then((r) => r.data),
   reprocess: (id: number) =>
     http.ai.post<{ queued: number; skipped: { symbol: string; status: string }[]; evaluate_at: string }>(`${V}/alerts/${id}/reprocess`).then((r) => r.data),

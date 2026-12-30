@@ -332,7 +332,7 @@ const UNIVERSES: { id: Universe; label: string }[] = [
   { id: 'custom', label: 'My list' },
 ]
 
-/** Stocks this browser already sent to the AI today, so a re-scan does not send them again. */
+/** Stocks this browser sent to the AI today. Only a fallback: the AI service's list (scanSent) is the real record. */
 const SENT_KEY = 'ui.scanSent'
 function sentToday(): Set<string> {
   try {
@@ -438,7 +438,14 @@ function WatchlistScan() {
       return
     }
     const { buys, sells } = strongSignals(results, maxPerSide)
-    const already = sentToday()
+    // Skip what any scan already sent: this page in any browser, or the scheduled scan on the server.
+    let already: Set<string>
+    try {
+      already = new Set([...sentToday(), ...(await aiApi.scanSent()).symbols])
+    } catch (e) {
+      setAutoNote(`Nothing sent automatically: could not ask the AI service which stocks were already sent (${errorText(e)}).`)
+      return
+    }
     const fresh = [...buys, ...sells].filter((r) => !already.has(r.symbol))
     const skipped = buys.length + sells.length - fresh.length
     if (!fresh.length) {
