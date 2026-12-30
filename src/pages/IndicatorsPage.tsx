@@ -1,11 +1,14 @@
-import { useMemo, useState } from 'react'
-import { Link } from 'react-router-dom'
-import { Play, ListChecks, Rocket } from 'lucide-react'
+import { useMemo, useRef, useState } from 'react'
+import { Link, useSearchParams } from 'react-router-dom'
+import { Bot, ListChecks, Play, Rocket, Square } from 'lucide-react'
+import { aiApi } from '../api/ai'
 import { Bar, BarChart, CartesianGrid, Line, LineChart, ReferenceDot, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis, type TooltipContentProps } from 'recharts'
 import { INTERVALS, kiteApi, type Interval, type PatternSignal, type ScanResponse } from '../api/kite'
 import { Legend, TooltipBox } from '../components/charts'
 import { SymbolSearch } from '../components/SymbolSearch'
-import { Badge, Button, Card, ErrorBox, Field, Loading, PageHeader, Stat, Table, Tabs, cx, type Tone } from '../components/ui'
+import { newsApi } from '../api/news'
+import { Badge, Button, Card, Confirm, ErrorBox, Field, Loading, PageHeader, Segmented, Stat, Table, Tabs, cx, useToast, type Tone } from '../components/ui'
+import { errorText } from '../lib/http'
 import { addDays, istDay, n, pct } from '../lib/format'
 import { bollingerSeries, candleLabel, interpret, rsiSeries, type Bias, type Dir } from '../lib/signals'
 import { useTheme } from '../lib/theme'
@@ -38,11 +41,12 @@ function defaultFrom(interval: Interval) {
 }
 
 export default function IndicatorsPage() {
-  const [tab, setTab] = useState<'single' | 'watchlist'>('single')
+  const [params] = useSearchParams()
+  const [tab, setTab] = useState<'single' | 'watchlist'>(params.get('tab') === 'scan' ? 'watchlist' : 'single')
   return (
     <>
       <PageHeader title="Indicator analysis" subtitle="Run the technical scan of kite-connect-analysis: indicators, candlestick, chart and harmonic patterns." />
-      <Tabs tabs={[{ id: 'single', label: 'Single stock' }, { id: 'watchlist', label: 'Watchlist scan' }]} value={tab} onChange={setTab} />
+      <Tabs tabs={[{ id: 'single', label: 'Single stock' }, { id: 'watchlist', label: 'Market scan' }]} value={tab} onChange={setTab} />
       {tab === 'single' ? <SingleScan /> : <WatchlistScan />}
     </>
   )
@@ -320,20 +324,70 @@ function VolumeChart({ scan }: { scan: ScanResponse }) {
 
 interface WatchRow { symbol: string; scan?: ScanResponse; bias?: Bias; error?: string }
 
+type Universe = 'nifty50' | 'nifty500' | 'custom'
+const UNIVERSES: { id: Universe; label: string }[] = [
+  { id: 'nifty50', label: 'NIFTY 50' },
+  { id: 'nifty500', label: 'NIFTY 500' },
+  { id: 'custom', label: 'My list' },
+]
+
+/** Best first: bias score, then how many readings agree with it. Failed or pending rows sink. */
+const rankScore = (r: WatchRow) => (r.bias ? r.bias.score * 100 + (r.bias.score >= 0 ? r.bias.bull : -r.bias.bear) : -1e9)
+
+/** The headline the AI panel judges: what the scan found, stated as a technical setup, not news. */
+function scanHeadline(r: WatchRow, interval: Interval): string {
+  const b = r.bias!
+  const ind = r.scan!.indicators
+  const parts = [`RSI ${n(ind.rsi ?? null, 1)}`, `MACD histogram ${n(ind.macd?.histogram ?? null)}`, `Stochastic %K ${n(ind.stochastic?.k ?? null, 1)}`]
+  const pats = b.recentPatterns.map((p) => p.name).slice(0, 3)
+  return `Technical scan (${interval} candles, not news): ${r.symbol} reads ${b.label} (${b.bull} bullish / ${b.bear} bearish signals). ${parts.join(', ')}.${pats.length ? ` Recent patterns: ${pats.join(', ')}.` : ''}`
+}
+
 function WatchlistScan() {
+  const toast = useToast()
+  const [universe, setUniverse] = useState<Universe>(() => (localStorage.getItem('ui.scanUniverse') as Universe) || 'nifty50')
   const [text, setText] = useState(() => localStorage.getItem('ui.watchlist') ?? 'RELIANCE, INFY, TCS, HDFCBANK, ICICIBANK, SBIN')
   const [interval, setInterval] = useState<Interval>('day')
   const [rows, setRows] = useState<WatchRow[]>([])
   const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<unknown>(null)
   const [picked, setPicked] = useState<ScanResponse | null>(null)
+  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [sendOpen, setSendOpen] = useState(false)
+  const stopRef = useRef(false)
+
+  const done = rows.filter((r) => r.bias || r.error).length
+  const ranked = useMemo(() => [...rows].filter((r) => r.bias).sort((a, b) => rankScore(b) - rankScore(a)), [rows])
+  const rankOf = useMemo(() => new Map(ranked.map((r, i) => [r.symbol, i + 1])), [ranked])
+
+  const symbolsFor = async (): Promise<string[]> => {
+    if (universe === 'custom') {
+      const list = [...new Set(text.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 500)
+      localStorage.setItem('ui.watchlist', list.join(', '))
+      return list
+    }
+    return (await newsApi.universe(universe)).symbols.map((m) => m.symbol)
+  }
 
   const run = async () => {
-    const symbols = [...new Set(text.split(/[\s,]+/).map((s) => s.trim().toUpperCase()).filter(Boolean))].slice(0, 40)
-    localStorage.setItem('ui.watchlist', symbols.join(', '))
+    localStorage.setItem('ui.scanUniverse', universe)
     setBusy(true)
+    setErr(null)
     setPicked(null)
+    setSelected(new Set())
+    stopRef.current = false
+    let symbols: string[]
+    try {
+      symbols = await symbolsFor()
+    } catch (e) {
+      setErr(e)
+      setBusy(false)
+      return
+    }
     setRows(symbols.map((s) => ({ symbol: s })))
+    // Each scan is one Kite history request; Kite allows 3 a second.
     await pool(symbols, 3, async (symbol) => {
+      if (stopRef.current) return
       let row: WatchRow
       try {
         const scan = await kiteApi.scan({ symbol, interval, from_date: defaultFrom(interval), to_date: istDay(), include_candles: true })
@@ -343,16 +397,37 @@ function WatchlistScan() {
       }
       setRows((rs) => rs.map((r) => (r.symbol === symbol ? row : r)))
     })
+    if (stopRef.current) setRows((rs) => rs.filter((r) => r.bias || r.error))
     setBusy(false)
   }
+
+  const toggle = (symbol: string) =>
+    setSelected((sel) => {
+      const next = new Set(sel)
+      if (next.has(symbol)) next.delete(symbol)
+      else next.add(symbol)
+      return next
+    })
+
+  const sendRows = rows.filter((r) => selected.has(r.symbol) && r.bias && r.scan)
 
   return (
     <div className="space-y-5">
       <Card>
-        <div className="grid gap-3 md:grid-cols-[1fr_160px_auto] md:items-end">
-          <Field label="Symbols (comma or space separated, up to 40)">
-            <input className="input uppercase" value={text} onChange={(e) => setText(e.target.value)} />
-          </Field>
+        <div className="grid gap-3 md:grid-cols-[auto_1fr_140px_auto] md:items-end">
+          <div>
+            <span className="label">Stocks</span>
+            <Segmented value={universe} onChange={setUniverse} options={UNIVERSES} />
+          </div>
+          {universe === 'custom' ? (
+            <Field label="Symbols (comma or space separated, up to 500)">
+              <input className="input uppercase" value={text} onChange={(e) => setText(e.target.value)} />
+            </Field>
+          ) : (
+            <p className="pb-2 text-xs text-ink-2">
+              {universe === 'nifty50' ? 'The 50 NIFTY stocks: about 20 seconds.' : 'About 500 stocks: about 3 minutes (Kite allows 3 history requests a second).'}
+            </p>
+          )}
           <Field label="Interval">
             <select className="input" value={interval} onChange={(e) => setInterval(e.target.value as Interval)}>
               {INTERVALS.map((i) => (
@@ -360,19 +435,61 @@ function WatchlistScan() {
               ))}
             </select>
           </Field>
-          <Button variant="primary" loading={busy} onClick={run}>
-            <ListChecks className="h-4 w-4" /> Scan all
-          </Button>
+          {busy ? (
+            <Button onClick={() => (stopRef.current = true)}>
+              <Square className="h-4 w-4" /> Stop ({done}/{rows.length})
+            </Button>
+          ) : (
+            <Button variant="primary" onClick={run}>
+              <ListChecks className="h-4 w-4" /> Scan all
+            </Button>
+          )}
         </div>
       </Card>
+      {err ? <ErrorBox error={err} /> : null}
       {rows.length > 0 && (
-        <Card title="Results" subtitle="Click a row for its full analysis" pad={false}>
+        <Card
+          title={busy ? `Scanning… ${done} of ${rows.length}` : `Results: ${ranked.length} ranked${rows.length > ranked.length ? `, ${rows.length - ranked.length} failed` : ''}`}
+          subtitle="Best setups first. Click a row for its full analysis; tick stocks to send them to the AI panel."
+          pad={false}
+          actions={
+            <div className="flex gap-2">
+              <Button size="sm" disabled={!ranked.length} onClick={() => setSelected(new Set(ranked.filter((r) => r.bias!.score >= 0.15).slice(0, 10).map((r) => r.symbol)))}>
+                Select top 10 bullish
+              </Button>
+              {selected.size > 0 && (
+                <Button size="sm" onClick={() => setSelected(new Set())}>
+                  Clear
+                </Button>
+              )}
+              <Button size="sm" variant="primary" disabled={!sendRows.length} onClick={() => setSendOpen(true)}>
+                <Bot className="h-3.5 w-3.5" /> Send {sendRows.length || ''} to AI
+              </Button>
+            </div>
+          }
+        >
           <Table
             rows={rows}
             rowKey={(r) => r.symbol}
             initialSort={{ key: 'score', dir: 'desc' }}
+            maxHeight={640}
             onRowClick={(r) => r.scan && setPicked(r.scan)}
             cols={[
+              {
+                key: 'sel',
+                header: '',
+                cell: (r) => (
+                  <input
+                    type="checkbox"
+                    aria-label={`Select ${r.symbol}`}
+                    disabled={!r.bias}
+                    checked={selected.has(r.symbol)}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={() => toggle(r.symbol)}
+                  />
+                ),
+              },
+              { key: 'rank', header: '#', align: 'right', cell: (r) => rankOf.get(r.symbol) ?? '', sort: (r) => -(rankOf.get(r.symbol) ?? 1e9) },
               { key: 's', header: 'Symbol', cell: (r) => <b>{r.symbol}</b>, sort: (r) => r.symbol },
               { key: 'c', header: 'Close', align: 'right', cell: (r) => (r.bias ? n(r.bias.lastClose) : r.error ? '' : '…') },
               { key: 'rsi', header: 'RSI', align: 'right', cell: (r) => n(r.scan?.indicators.rsi ?? null, 1), sort: (r) => r.scan?.indicators.rsi as number },
@@ -382,14 +499,66 @@ function WatchlistScan() {
               {
                 key: 'score',
                 header: 'Bias',
-                sort: (r) => r.bias?.score,
+                sort: rankScore,
                 cell: (r) => (r.error ? <span className={cx('text-critical')} title={r.error}>failed</span> : r.bias ? <BiasBadge bias={r.bias} /> : <span className="text-ink-2">scanning…</span>),
+              },
+              {
+                key: 'trade',
+                header: '',
+                cell: (r) =>
+                  r.bias ? (
+                    <Link
+                      to={`/trade?${new URLSearchParams({ symbol: r.symbol, side: r.bias.score <= -0.15 ? 'SELL' : 'BUY' })}`}
+                      onClick={(e) => e.stopPropagation()}
+                      className="text-xs text-accent hover:underline"
+                    >
+                      Trade
+                    </Link>
+                  ) : null,
               },
             ]}
           />
         </Card>
       )}
       {picked && <ScanResult scan={picked} />}
+      <Confirm
+        open={sendOpen}
+        onClose={() => setSendOpen(false)}
+        title={`Send ${sendRows.length} stock${sendRows.length === 1 ? '' : 's'} to the AI panel`}
+        confirmLabel="Send to AI"
+        run={async () => {
+          const now = new Date().toISOString()
+          let sent = 0
+          const failed: string[] = []
+          for (const r of sendRows) {
+            try {
+              await aiApi.evaluate({
+                type: 'news_signal',
+                tickers: [r.symbol],
+                title: scanHeadline(r, interval),
+                source_name: 'technical-scan-ui',
+                urgency_score: 1,
+                is_first_report: true,
+                published_at: now,
+                ingested_at: now,
+              })
+              sent++
+            } catch (e) {
+              failed.push(`${r.symbol} (${errorText(e)})`)
+            }
+          }
+          if (sent) toast('good', `Sent ${sent} to the AI panel. Follow them under AI decisions → Alerts.`)
+          if (failed.length) toast('critical', `Not sent: ${failed.join('; ')}`)
+          setSelected(new Set())
+          setSendOpen(false)
+        }}
+      >
+        <p className="text-ink-2">
+          Each stock becomes an alert for the AI panel, with its technical readings as the headline. Every model votes, the risk rules size the trade and set stop-loss and target, and the bot
+          trades only if the panel agrees. With DRY_RUN on, trades are on paper only. Outside market hours they wait for the next entry window.
+        </p>
+        <p className="mt-2 text-sm">{sendRows.map((r) => r.symbol).join(', ')}</p>
+      </Confirm>
     </div>
   )
 }

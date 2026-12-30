@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { AlertTriangle, Bot, CheckCircle2, Circle, Loader2, Rocket, ShieldCheck, XCircle } from 'lucide-react'
+import { AlertTriangle, Bot, CheckCircle2, Circle, ListChecks, Loader2, Rocket, ShieldCheck, XCircle } from 'lucide-react'
 import { aiApi, type TradingFlags } from '../api/ai'
 import { kiteApi, type Instrument, type PlaceOrderRequest, type ScanResponse } from '../api/kite'
 import { newsApi, type Article } from '../api/news'
@@ -275,7 +275,17 @@ export default function TradeDeskPage() {
 
   return (
     <>
-      <PageHeader title="Trade desk" subtitle="Check a trade against funds, market hours, indicators, news and bot guardrails, then raise it." />
+      <PageHeader
+        title="Trade desk"
+        subtitle="Check a trade against funds, market hours, indicators, news and bot guardrails, then raise it."
+        actions={
+          <Link to="/indicators?tab=scan" title="Rank NIFTY 50 / 500 by their indicators and send the best to the AI panel">
+            <Button>
+              <ListChecks className="h-4 w-4" /> Scan all stocks
+            </Button>
+          </Link>
+        }
+      />
       <div className="grid gap-5 xl:grid-cols-[380px_1fr]">
         <Card title="Order ticket">
           <form

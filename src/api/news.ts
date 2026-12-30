@@ -67,7 +67,12 @@ export interface Coverage {
 
 export type NewsJob = 'live' | 'stock_news'
 
+export interface UniverseMember { symbol: string; name: string }
+
 export const newsApi = {
+  /** Members of NIFTY 50 or NIFTY 500 (the lists the bot's per-stock news job follows). */
+  universe: (index: 'nifty50' | 'nifty500') =>
+    http.news.get<{ index: string; count: number; symbols: UniverseMember[] }>(`/stocks/universe`, { params: { index } }).then((r) => r.data),
   // /health answers 503 when unhealthy but still carries the checks.
   health: () =>
     http.news.get<NewsHealth>(`/health`, { validateStatus: (s) => s === 200 || s === 503 }).then((r) => r.data),
