@@ -19,6 +19,8 @@ One web console for the backend services:
   existing position, daily and 15-minute indicators, 48h news sentiment, bot guardrails, charges). Any failed check
   blocks the order; warnings must be acknowledged. Then raise the order on Kite (confirmation required), or send
   the idea to the AI panel instead.
+- **Orders**: every order on the Zerodha account (AI bot, this console, Kite app), recorded automatically, with fills,
+  charges, status and one P&L column: realised on the order that closed a position, live while shares are held.
 - **Indicators**: run a scan for one stock (price with Bollinger bands and pattern markers, RSI, volume,
   readings, patterns) or a whole watchlist, ranked by bias.
 - **News**: trigger a feed collection or per-stock search and watch it finish; sentiment dashboard, articles,
@@ -30,8 +32,7 @@ One web console for the backend services:
 - **Activity**: one day at a time (arrows, date picker or the day buttons), older days included: news collected, new
   articles, Redis events sent and received, stocks, analysis runs, trades. Tabs for stocks, news runs, Redis events and
   every event. Click a stock for its full story: news, analysis response, each AI vote, risk checks, trade.
-- **Kite account**: Kite session (connect / disconnect), funds, positions, holdings, today's orders (cancel), and the
-  order ledger with sync.
+- **Kite account**: Kite session (connect / disconnect), funds, positions, holdings, and today's orders (cancel).
 
 ## Sign in
 

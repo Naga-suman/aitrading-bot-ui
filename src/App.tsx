@@ -15,6 +15,7 @@ const NewsPage = lazy(() => import('./pages/NewsPage'))
 const AiDecisionsPage = lazy(() => import('./pages/AiDecisionsPage'))
 const AiPerformancePage = lazy(() => import('./pages/AiPerformancePage'))
 const ActivityPage = lazy(() => import('./pages/ActivityPage'))
+const OrdersPage = lazy(() => import('./pages/OrdersPage'))
 const KitePage = lazy(() => import('./pages/KitePage'))
 
 const CALLBACK_KEY = 'ui.kite.pendingCallback'
@@ -70,6 +71,7 @@ export default function App() {
                 <Route path="/ai" element={<Page><AiDecisionsPage /></Page>} />
                 <Route path="/ai/performance" element={<Page><AiPerformancePage /></Page>} />
                 <Route path="/activity" element={<Page><ActivityPage /></Page>} />
+                <Route path="/orders" element={<Page><OrdersPage /></Page>} />
                 <Route path="/kite" element={<Page><KitePage /></Page>} />
                 <Route path="*" element={<Navigate to="/" replace />} />
               </Routes>

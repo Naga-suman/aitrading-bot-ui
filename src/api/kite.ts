@@ -132,6 +132,33 @@ export interface LedgerOrder {
   charges: OrderCharges | null
   pnl: OrderPnl | null
 }
+/** A ledger order plus what its still-held part is worth now. */
+export interface BookOrder extends LedgerOrder {
+  open_quantity: number
+  last_price: number | null
+  unrealised_pnl: number | null
+  exit_missing: boolean
+}
+export interface OrderBook {
+  from_date: string
+  to_date: string
+  truncated: boolean
+  price_error: string | null
+  tracking: { enabled: boolean; last_sync_at: string | null; error: string | null }
+  summary: {
+    orders: number
+    completed: number
+    failed: number
+    winners: number
+    losers: number
+    gross_pnl: number
+    charges_on_closed: number
+    net_pnl: number
+    unrealised_pnl: number | null
+    charges_paid: number
+  }
+  orders: BookOrder[]
+}
 export interface OrderEvent {
   id: number
   event_source: string
@@ -266,8 +293,8 @@ export const kiteApi = {
     http.kite.post<Array<{ charges?: { total?: number; [k: string]: unknown }; [k: string]: unknown }>>(`${V}/margins/charges`, orders).then((r) => r.data),
 
   ledgerSync: () => http.kite.post<SyncSummary>(`${V}/ledger/sync`).then((r) => r.data),
-  ledgerOrders: (p: { trade_date?: string; symbol?: string; status?: string; source?: string; limit?: number; offset?: number }) =>
-    http.kite.get<LedgerOrder[]>(`${V}/ledger/orders`, { params: clean(p) }).then((r) => r.data),
+  orderBook: (p: { from_date: string; to_date: string; symbol?: string; status?: string }) =>
+    http.kite.get<OrderBook>(`${V}/ledger/book`, { params: clean(p) }).then((r) => r.data),
   ledgerOrder: (id: number) => http.kite.get<LedgerOrderDetail>(`${V}/ledger/orders/${id}`).then((r) => r.data),
   pnl: (p: { from_date: string; to_date: string; symbol?: string }) =>
     http.kite.get<PnlReport>(`${V}/ledger/pnl`, { params: clean(p) }).then((r) => r.data),

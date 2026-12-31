@@ -2,14 +2,13 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { LogOut, PlugZap, RefreshCw, Rocket } from 'lucide-react'
 import { kiteApi, type KiteOrder, type SegmentMargin } from '../api/kite'
-import { LedgerOrderDrawer } from '../components/details'
-import { Async, Badge, Button, Card, Confirm, Field, KV, PageHeader, Side, Stat, StatusBadge, Table, Tabs, useToast } from '../components/ui'
+import { Async, Badge, Button, Card, Confirm, KV, PageHeader, Side, Stat, StatusBadge, Table, Tabs, useToast } from '../components/ui'
 import { dateTime, money, n, pct, toneOf } from '../lib/format'
 import { errorText } from '../lib/http'
 import { useKiteSession } from '../lib/kiteSession'
 import { useApi } from '../lib/useApi'
 
-type Tab = 'account' | 'positions' | 'holdings' | 'orders' | 'ledger'
+type Tab = 'account' | 'positions' | 'holdings' | 'orders'
 
 export default function KitePage() {
   const [tab, setTab] = useState<Tab>('account')
@@ -34,14 +33,12 @@ export default function KitePage() {
           { id: 'positions', label: 'Positions' },
           { id: 'holdings', label: 'Holdings' },
           { id: 'orders', label: "Today's orders" },
-          { id: 'ledger', label: 'Order ledger' },
         ]}
       />
       {tab === 'account' && <AccountTab />}
       {tab === 'positions' && <PositionsTab />}
       {tab === 'holdings' && <HoldingsTab />}
       {tab === 'orders' && <OrdersTab />}
-      {tab === 'ledger' && <LedgerTab />}
     </>
   )
 }
@@ -253,7 +250,7 @@ function OrdersTab() {
   const state = useApi(() => kiteApi.orders(), [], { interval: 15_000 })
   const [cancel, setCancel] = useState<KiteOrder | null>(null)
   return (
-    <Card title="Order book (today)" subtitle="Straight from Kite; refreshes every 15 seconds" pad={false}>
+    <Card title="Order book (today)" subtitle={<>Straight from Kite; refreshes every 15 seconds. Older orders and P&L are on the <Link to="/orders" className="text-accent hover:underline">Orders</Link> page.</>} pad={false}>
       <Async state={state}>
         {(rows) => (
           <Table
@@ -298,106 +295,6 @@ function OrdersTab() {
       >
         Order {cancel?.order_id}: {cancel?.pending_quantity} pending of {cancel?.quantity}.
       </Confirm>
-    </Card>
-  )
-}
-
-function LedgerTab() {
-  const toast = useToast()
-  const [f, setF] = useState({ trade_date: '', symbol: '', status: '', source: '' })
-  const [page, setPage] = useState(0)
-  const state = useApi(() => kiteApi.ledgerOrders({ ...f, symbol: f.symbol.toUpperCase() || undefined, limit: 100, offset: page * 100 }), [f, page])
-  const [open, setOpen] = useState<number | null>(null)
-  const [syncing, setSyncing] = useState(false)
-  const upd = (p: Partial<typeof f>) => {
-    setPage(0)
-    setF({ ...f, ...p })
-  }
-  return (
-    <Card
-      title="Order ledger"
-      subtitle="Every order stored by kite-connect-analysis with fills, charges and P&L. Click one for its status changes."
-      actions={
-        <Button
-          size="sm"
-          variant="primary"
-          loading={syncing}
-          onClick={async () => {
-            setSyncing(true)
-            try {
-              const s = await kiteApi.ledgerSync()
-              toast('good', `Synced: ${s.orders_seen} seen, ${s.orders_created} new, ${s.orders_updated} updated, ${s.trades_saved} fills, ${s.charges_calculated} charges.`)
-              s.warnings.forEach((w) => toast('warning', w))
-              state.reload()
-            } catch (e) {
-              toast('critical', errorText(e))
-            } finally {
-              setSyncing(false)
-            }
-          }}
-        >
-          <RefreshCw className="h-3.5 w-3.5" /> Sync from Kite
-        </Button>
-      }
-      pad={false}
-    >
-      <div className="grid grid-cols-2 gap-3 border-b border-line p-4 md:grid-cols-4">
-        <Field label="Trading day">
-          <input type="date" className="input" value={f.trade_date} onChange={(e) => upd({ trade_date: e.target.value })} />
-        </Field>
-        <Field label="Symbol">
-          <input className="input uppercase" value={f.symbol} onChange={(e) => upd({ symbol: e.target.value })} />
-        </Field>
-        <Field label="Status">
-          <select className="input" value={f.status} onChange={(e) => upd({ status: e.target.value })}>
-            {['', 'COMPLETE', 'OPEN', 'CANCELLED', 'REJECTED', 'FAILED', 'SUBMITTING', 'UNKNOWN'].map((s) => (
-              <option key={s} value={s}>
-                {s || 'Any'}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Source">
-          <select className="input" value={f.source} onChange={(e) => upd({ source: e.target.value })}>
-            <option value="">Any</option>
-            <option value="api">Placed via API</option>
-            <option value="external">External (Kite app)</option>
-          </select>
-        </Field>
-      </div>
-      <Async state={state}>
-        {(rows) => (
-          <>
-            <Table
-              rows={rows}
-              rowKey={(o) => o.id}
-              onRowClick={(o) => setOpen(o.id)}
-              empty="No orders stored. Try syncing from Kite."
-              cols={[
-                { key: 't', header: 'Time', cell: (o) => dateTime(o.order_timestamp ?? o.created_at) },
-                { key: 's', header: 'Symbol', cell: (o) => <b>{o.tradingsymbol}</b> },
-                { key: 'sd', header: 'Side', cell: (o) => <Side side={o.transaction_type} /> },
-                { key: 'ty', header: 'Type', cell: (o) => `${o.order_type ?? ''} · ${o.product ?? ''}` },
-                { key: 'q', header: 'Filled', align: 'right', cell: (o) => `${o.filled_quantity}/${o.quantity ?? '—'}` },
-                { key: 'p', header: 'Avg', align: 'right', cell: (o) => n(o.average_price) },
-                { key: 'c', header: 'Charges', align: 'right', cell: (o) => money(o.charges?.total) },
-                { key: 'pl', header: 'Net P&L', align: 'right', cell: (o) => (o.pnl?.closed_quantity ? <b className={toneOf(o.pnl.net_pnl)}>{money(o.pnl.net_pnl, { signed: true })}</b> : '—') },
-                { key: 'st', header: 'Status', cell: (o) => <StatusBadge status={o.status} /> },
-                { key: 'src', header: 'Source', cell: (o) => <span className="text-ink-2">{o.source}</span> },
-              ]}
-            />
-            <div className="flex justify-end gap-2 border-t border-line px-4 py-2">
-              <Button size="sm" disabled={page === 0} onClick={() => setPage(page - 1)}>
-                Previous
-              </Button>
-              <Button size="sm" disabled={rows.length < 100} onClick={() => setPage(page + 1)}>
-                Next
-              </Button>
-            </div>
-          </>
-        )}
-      </Async>
-      <LedgerOrderDrawer id={open} onClose={() => setOpen(null)} />
     </Card>
   )
 }

@@ -13,6 +13,7 @@ import {
   Moon,
   Newspaper,
   PlugZap,
+  ReceiptText,
   Rocket,
   Sun,
   Wallet,
@@ -26,6 +27,7 @@ import { marketOpenNow } from '../lib/format'
 const NAV = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/trade', label: 'Trade desk', icon: Rocket },
+  { to: '/orders', label: 'Orders', icon: ReceiptText },
   { to: '/indicators', label: 'Indicators', icon: CandlestickChart },
   { to: '/news', label: 'News', icon: Newspaper },
   { to: '/ai', label: 'AI decisions', icon: Bot },
