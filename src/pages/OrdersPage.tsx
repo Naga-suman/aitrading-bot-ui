@@ -10,9 +10,10 @@ import { useApi } from '../lib/useApi'
 
 const STATUSES = ['', 'COMPLETE', 'OPEN', 'TRIGGER PENDING', 'PLACED', 'CANCELLED', 'REJECTED', 'FAILED', 'UNKNOWN']
 
-/** Who sent the order. The bot tags its entries aitd<decision> and its exits aitx<position>. */
+/** Who sent the order. The bot tags its entries aitd<decision>, exits aitx<position> and stop-loss orders aits<position>. */
 function placedBy(o: BookOrder): { id: 'bot' | 'console' | 'kite'; label: string } {
-  if (/^ait[dx]\d+$/.test(o.client_tag ?? '')) return { id: 'bot', label: o.client_tag!.startsWith('aitx') ? 'AI bot · exit' : 'AI bot · entry' }
+  const bot = /^ait([dxs])\d+$/.exec(o.client_tag ?? '')
+  if (bot) return { id: 'bot', label: `AI bot · ${{ d: 'entry', x: 'exit', s: 'stop loss' }[bot[1] as 'd' | 'x' | 's']}` }
   if (o.source === 'api') return { id: 'console', label: 'This console' }
   return { id: 'kite', label: 'Kite app / broker' }
 }
