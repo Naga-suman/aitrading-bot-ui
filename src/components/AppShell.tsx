@@ -16,6 +16,7 @@ import {
   ReceiptText,
   Rocket,
   Sun,
+  TriangleAlert,
   Wallet,
 } from 'lucide-react'
 import { useAuth } from '../lib/auth'
@@ -53,34 +54,45 @@ function KiteChip() {
   )
 }
 
+/** Impossible to miss: without a Kite login every stock check fails and the bot places no orders. */
 function KiteBanner() {
   const { status, connect, error } = useKiteSession()
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
-  if (status !== 'disconnected') return null
+  if (status !== 'disconnected' && status !== 'unreachable') return null
+  const loggedOut = status === 'disconnected'
   return (
-    <div className="flex flex-wrap items-center gap-3 border-b border-warning/30 bg-warning/10 px-6 py-2 text-sm">
-      <PlugZap className="h-4 w-4 text-warning" />
-      <span className="flex-1">
-        <b>Kite is not connected.</b> <span className="text-ink-2">Live orders, positions, funds and indicator scans need a Kite session. {err ?? (error && !/No active Kite session/.test(error) ? error : '')}</span>
-      </span>
-      <Button
-        size="sm"
-        variant="primary"
-        loading={busy}
-        onClick={async () => {
-          setBusy(true)
-          setErr(null)
-          try {
-            await connect()
-          } catch (e) {
-            setErr((e as Error).message)
-            setBusy(false)
-          }
-        }}
-      >
-        Connect Kite
-      </Button>
+    <div role="alert" className="flex flex-wrap items-center gap-x-4 gap-y-3 bg-[#b42324] px-4 py-4 text-white lg:px-6">
+      <TriangleAlert className="h-8 w-8 shrink-0" />
+      <div className="min-w-60 flex-1">
+        <div className="text-lg font-bold leading-snug">
+          {loggedOut ? 'Not logged in to Zerodha: the bot cannot trade' : 'Cannot reach Zerodha: the bot may not be able to trade'}
+        </div>
+        <div className="mt-0.5 text-sm">
+          {loggedOut
+            ? 'Zerodha ends the login early every morning. Log in again each trading day before 09:00.'
+            : `The login could not be checked. ${error ?? ''}`}
+        </div>
+        {err && <div className="mt-1 text-sm font-semibold">{err}</div>}
+      </div>
+      {loggedOut && (
+        <button
+          className="inline-flex items-center gap-2 rounded-lg bg-white px-5 py-2.5 text-sm font-bold text-[#b42324] hover:bg-white/90 disabled:opacity-70"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true)
+            setErr(null)
+            try {
+              await connect()
+            } catch (e) {
+              setErr((e as Error).message)
+              setBusy(false)
+            }
+          }}
+        >
+          <PlugZap className="h-4 w-4" /> {busy ? 'Opening Zerodha…' : 'Log in to Zerodha'}
+        </button>
+      )}
     </div>
   )
 }

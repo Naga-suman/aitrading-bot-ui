@@ -42,9 +42,8 @@ export function KiteSessionProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       const err = e as ApiError
       setProfile(null)
-      if (err.kind === 'kite-session') setStatus('disconnected')
-      else if (err.kind === 'unreachable') setStatus('unreachable')
-      else setStatus('disconnected')
+      // Only a missing session means "logged out"; any other failure leaves that unknown.
+      setStatus(err.kind === 'kite-session' ? 'disconnected' : 'unreachable')
       setError(err.message)
     }
   }, [])
@@ -53,7 +52,15 @@ export function KiteSessionProvider({ children }: { children: ReactNode }) {
     if (!isAuthenticated) return
     void refresh()
     const t = setInterval(refresh, 5 * 60_000)
-    return () => clearInterval(t)
+    // A tab left open overnight shows the truth as soon as it is looked at again.
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refresh()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
   }, [isAuthenticated, refresh])
 
   useEffect(
